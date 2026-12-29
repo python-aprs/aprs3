@@ -49,6 +49,15 @@ def _valid_course(instance, attribute, value):
         raise ValueError(f"course must be between 0 and 360, got {value!r}")
 
 
+COURSE_SPEED = re.compile(rb"[0-9]{3}/[0-9]{3}")
+SHGD_CODES = re.compile(rb"[0-9][0-~][0-9][0-9]")
+"""
+The four codes after "PHG" or "DFS". Power (or strength), gain and
+directivity are digits; height may go past "9" (":" is 10240 ft, ...).
+"""
+RNG_MILES = re.compile(rb"RNG[0-9]{4}")
+
+
 @define(frozen=True, slots=True)
 class CourseSpeed(DataExt):
     course: int = field(default=0, validator=_valid_course)
@@ -62,9 +71,10 @@ class CourseSpeed(DataExt):
 
     @classmethod
     def from_bytes(cls, raw: bytes) -> "CourseSpeed":
-        course, slash, speed = raw[:7].partition(b"/")
-        if not slash or len(course) != len(speed):
+        # int() would also take "+36", " 36" and "3_6"
+        if COURSE_SPEED.fullmatch(raw[:7]) is None:
             raise ValueError(f"{raw!r} is not a Course/Speed extension field")
+        course, _, speed = raw[:7].partition(b"/")
         return cls(
             course=int(course.decode("ascii")),
             speed=int(speed.decode("ascii")),
@@ -93,6 +103,9 @@ class PHG(DataExt):
     @classmethod
     def from_bytes(cls, raw: bytes) -> "PHG":
         if not raw.startswith(b"PHG"):
+            raise ValueError(f"{raw!r} is not a PHG extension field")
+        # anything else ("PHGR297", "PHG46/0") is left in the comment
+        if SHGD_CODES.fullmatch(raw[3:7]) is None:
             raise ValueError(f"{raw!r} is not a PHG extension field")
         power_code, height_code, gain_code, directivity_code = raw[3:7]
         zero_byte = ord(b"0")
@@ -126,7 +139,8 @@ class RNG(DataExt):
 
     @classmethod
     def from_bytes(cls, raw: bytes) -> "RNG":
-        if not raw.startswith(b"RNG"):
+        # int() would also take "RNG 50 ", "RNG+050", "RNG1_00" and "RNG5"
+        if RNG_MILES.fullmatch(raw[:7]) is None:
             raise ValueError(f"{raw!r} is not a RNG extension field")
         return cls(range=int(raw[3:7]))
 
@@ -153,6 +167,8 @@ class DFS(DataExt):
     @classmethod
     def from_bytes(cls, raw: bytes) -> "DFS":
         if not raw.startswith(b"DFS"):
+            raise ValueError(f"{raw!r} is not a DFS extension field")
+        if SHGD_CODES.fullmatch(raw[3:7]) is None:
             raise ValueError(f"{raw!r} is not a DFS extension field")
         strength_code, height_code, gain_code, directivity_code = raw[3:7]
         zero_byte = ord(b"0")
