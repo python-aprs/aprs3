@@ -151,11 +151,14 @@ def decode_position_compressed(data: bytes):
 
     # APRS101 p38-40: a space in c means no course/speed, range or altitude,
     # and s is ignored (but kept so the position re-encodes unchanged)
+    gga_source = (comp_type >> 3) & 0b11 == 0b10
     if c_ext[0] == " ":
-        if c_ext != "  ":
+        # "  " is the default, so it's only kept where cs would otherwise
+        # be filled in with an altitude from the comment's "/A="
+        if c_ext != "  " or gga_source:
             init_kwargs["ignored_cs"] = data[10:12]
     else:
-        if (comp_type >> 3) & 0b11 == 0b10:
+        if gga_source:
             # GGA source: cs is an altitude
             init_kwargs["altitude_ft"] = 1.002 ** to_decimal(c_ext)
         elif c_ext[0] == "{":
@@ -182,14 +185,17 @@ COMPRESSION_TYPE_DEFAULT = ord("#") - 33
 COMPRESSION_TYPE_ALTITUDE = ord("S") - 33
 
 
-def cs_holds_altitude(compression_type: int | None, data_ext=None) -> bool:
+def cs_holds_altitude(
+    compression_type: int | None, data_ext=None, ignored_cs: bytes | None = None
+) -> bool:
     """
     Whether a compressed position's cs bytes carry its altitude: its
     compression type says the fix came from a GGA sentence (APRS101 p39).
     A position built without a compression type gets one that does, when it
-    has no course/speed or range.
+    has no course/speed or range. A position decoded with blank cs bytes
+    (``ignored_cs``) keeps them blank.
     """
-    if data_ext:
+    if data_ext or ignored_cs is not None:
         return False
     if compression_type is None:
         return True
@@ -209,7 +215,9 @@ def _encode_cs(
         return b"{" + from_decimal(
             int(round(math.log(data_ext.range / 2, 1.08))), 1
         ).encode("ascii")
-    if altitude_ft is not None and cs_holds_altitude(compression_type):
+    if altitude_ft is not None and cs_holds_altitude(
+        compression_type, ignored_cs=ignored_cs
+    ):
         if altitude_ft <= 0:
             # 1.002**c cannot produce 0 (or a negative value); encode the
             # lowest valid code instead of failing on math.log()'s domain error
@@ -319,7 +327,10 @@ class Position:
     compression_type: int | None = field(default=None)
     """Compressed only: the type byte (minus 33); None picks a default."""
     ignored_cs: bytes | None = field(default=None)
-    """Compressed only: cs bytes starting with a space, which carry no data."""
+    """
+    Compressed only: cs bytes starting with a space, which carry no data.
+    They are sent as they are, and an altitude goes in the comment as "/A=".
+    """
     _lon: float | Decimal | None = field(default=None, alias="lon", eq=False, repr=False)
     """``Position(lon=...)``: sets ``long``."""
     _symbol: "Symbol | str | None" = field(
@@ -603,7 +614,9 @@ class PositionMixin:
         return (
             position is not None
             and position.position_format is PositionFormat.Compressed
-            and cs_holds_altitude(position.compression_type, position.data_ext)
+            and cs_holds_altitude(
+                position.compression_type, position.data_ext, position.ignored_cs
+            )
         )
 
     def altitude_and_comment(self) -> bytes:

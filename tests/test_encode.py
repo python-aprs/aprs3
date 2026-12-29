@@ -223,6 +223,16 @@ def test_decoded_report_reencodes_exactly(raw, caplog):
         "N0CALL>APRS:!4814.93N/01614.66E#PHGR297 digi",
         # compressed, no cs data ("  "), altitude in the comment
         "N0CALL>APRS:=/:y:DN@\\`[  C/A=001234 x",
+        # the same from a GGA fix, whose cs could hold an altitude
+        "N0CALL>APRS:=/:y:DN@\\`[  S/A=001234 x",
+        "N0CALL>APRS:=/:y:DN@\\`[  S no altitude",
+        # not a range, course/speed or DFS: kept in the comment
+        "N0CALL>APRS:!4903.50N/07201.75W#RNG 50 digi",
+        "N0CALL>APRS:!4903.50N/07201.75W#RNG+050 digi",
+        "N0CALL>APRS:!4903.50N/07201.75W#RNG5",
+        "N0CALL>APRS:!4903.50N/07201.75W>088/ 36 mobile",
+        "N0CALL>APRS:!4903.50N/07201.75W>088/3_6 mobile",
+        "N0CALL>APRS:!4903.50N/07201.75W#DFSR297 digi",
         "N0CALL>APRS:;LEADER   *092345z4903.50N/07201.75W>088/036",
         "N0CALL>APRS:>just a status",
     ],
@@ -250,3 +260,32 @@ def test_built_report_ignores_unrelated_raw():
         text=b"hi",
     )
     assert bytes(message) == b":N0CALL   :hi"
+
+
+@pytest.mark.parametrize(
+    "ext",
+    [
+        "PHGR297",
+        "PHG46/0",
+        "DFSR297",
+        "RNG 50 ",
+        "RNG+050",
+        "RNG1_00",
+        "088/ 36",
+        "088/3_6",
+    ],
+)
+def test_malformed_data_extension_stays_in_the_comment(ext):
+    report = APRSFrame.from_str(f"N0CALL>APRS:!4903.50N/07201.75W#{ext} digi").info
+    assert isinstance(report, PositionReport)
+    assert report.data_ext == b""
+    assert report.comment == f"{ext} digi".encode()
+
+
+def test_blank_cs_of_a_gga_fix_stays_blank():
+    """An altitude from the comment's "/A=" isn't moved into blank cs bytes."""
+    heard = APRSFrame.from_str("N0CALL>APRS:=/:y:DN@\\`[  S/A=001234 x").info
+    assert isinstance(heard, PositionReport)
+    assert heard.altitude_ft == 1234
+    changed = attr.evolve(heard, comment=b"/A=001234 y")
+    assert bytes(changed) == b"=/:y:DN@\\`[  S/A=001234 y"
